@@ -172,7 +172,8 @@ class ValidateDisplayFieldsLinter(ERC7730Linter):
             # Check for display fields referencing non-existent ABI paths.
             # A format path is valid if it matches a declared path exactly OR is a prefix of one
             # (e.g. defining a field for an array root covers all nested elements).
-            # A path that uses the reference ABI names is also valid.
+            # A path that uses the reference ABI names exists in the contract, but wallets resolve paths with the
+            # names of the format key, so it is reported.
             covering_paths: set[DataPath] = set()
             for path in compute_format_schema_paths(fmt).data_paths:
                 candidates = [path]
@@ -186,6 +187,13 @@ class ValidateDisplayFieldsLinter(ERC7730Linter):
                         f"{selector} ABI (see {explorer_url}). Please check the field path is valid.",
                     )
                     continue
+                if valid != path:
+                    out.warning(
+                        title="Display field uses a reference ABI name",
+                        message=f"A display field is defined for `{path}`, which uses a parameter name of the "
+                        f"reference ABI of function {selector} (see {explorer_url}). Paths refer to the parameter "
+                        f"names of the format key: use `{valid}`.",
+                    )
                 covering_paths.add(valid)
 
             # Check for ABI paths without corresponding display fields.
@@ -236,7 +244,7 @@ class ValidateDisplayFieldsLinter(ERC7730Linter):
         Rename the parameters of the reference ABI with the names declared in the format key.
 
         Parameters are matched by position, recursively for tuple components. A parameter keeps its reference ABI
-        name if the format key gives it no name, or if the types differ.
+        name if the format key gives it no name (the signature parser then names it `_`), or if the types differ.
 
         :param abi: reference ABI of the function, as fetched from the explorer
         :param declared_abi: ABI declared by the descriptor format key, if it was a signature and not a selector
@@ -262,7 +270,7 @@ class ValidateDisplayFieldsLinter(ERC7730Linter):
             renamed.append(
                 parameter.model_copy(
                     update={
-                        "name": declared.name or parameter.name,
+                        "name": parameter.name if declared.name in ("", "_") else declared.name,
                         "components": cls._declared_parameters(parameter.components, declared.components),
                     }
                 )

@@ -87,8 +87,41 @@ def test_missing_display_field_uses_the_declared_name(lint) -> None:  # type: ig
     assert "`#._value`" in missing[0]
 
 
-def test_path_with_the_reference_abi_name_is_valid(lint) -> None:  # type: ignore[no-untyped-def]
-    out = lint([TRANSFER_ABI], descriptor({TRANSFER_KEY: fmt([field("#.to"), field("#.amount")])}))
+def test_path_with_the_reference_abi_name_is_a_warning(lint) -> None:  # type: ignore[no-untyped-def]
+    out = lint([TRANSFER_ABI], descriptor({TRANSFER_KEY: fmt([field("#.to"), field("#._value")])}))
+    assert messages(out, "Invalid display field") == []
+    assert messages(out, "Missing display field") == []
+    assert len(warnings := messages(out, "Display field uses a reference ABI name")) == 1
+    assert "`#.to`" in warnings[0] and "`#._to`" in warnings[0]
+
+
+def test_key_without_parameter_names_uses_the_reference_abi_names(lint) -> None:  # type: ignore[no-untyped-def]
+    out = lint([TRANSFER_ABI], descriptor({"transfer(address,uint256)": fmt([field("#.to")])}))
+    assert messages(out, "Invalid display field") == []
+    assert messages(out, "Display field uses a reference ABI name") == []
+    assert len(missing := messages(out, "Missing display field")) == 1
+    assert "`#.amount`" in missing[0]
+
+
+def test_placeholder_name_is_not_a_valid_path(lint) -> None:  # type: ignore[no-untyped-def]
+    out = lint([TRANSFER_ABI], descriptor({"transfer(address,uint256)": fmt([field("#._")])}))
+    assert len(invalid := messages(out, "Invalid display field")) == 1
+    assert "`#._`" in invalid[0]
+
+
+def test_tuple_without_component_names_uses_the_reference_abi_names(lint) -> None:  # type: ignore[no-untyped-def]
+    abi = parse_signature("fill((address a, uint256 b) o)")
+    out = lint([abi], descriptor({"fill((address,uint256) order)": fmt([field("#.order.a")])}))
+    assert messages(out, "Invalid display field") == []
+    assert len(missing := messages(out, "Missing display field")) == 1
+    assert "`#.order.b`" in missing[0]
+
+
+def test_key_and_reference_abi_without_parameter_names(lint) -> None:  # type: ignore[no-untyped-def]
+    abi = Function(name="depositEth", inputs=[InputOutput(name="", type="uint256")])
+    out = lint(
+        [abi], descriptor({"depositEth(uint256)": fmt([{"path": "@.value", "label": "Amount", "format": "amount"}])})
+    )
     assert messages(out, "Invalid display field") == []
     assert messages(out, "Missing display field") == []
 
