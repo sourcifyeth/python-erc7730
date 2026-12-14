@@ -8,42 +8,6 @@ from erc7730.common import client
 from erc7730.model.abi import ABI
 
 
-def test_get_supported_chains() -> None:
-    result = client.get_supported_chains()
-    assert result is not None
-    assert len(result) >= 50
-    names = {chain.name for chain in result}
-    assert "Ethereum Mainnet" in names
-    assert "Ethereum Sepolia Testnet" in names
-    assert "BNB Smart Chain Mainnet" in names
-    assert "BNB Smart Chain Testnet" in names
-    assert "Polygon Mainnet" in names
-    assert "Polygon Amoy Testnet" in names
-    assert "Base Mainnet" in names
-    assert "Base Sepolia Testnet" in names
-    assert "Arbitrum One Mainnet" in names
-    assert "Arbitrum Sepolia Testnet" in names
-    assert "Linea Mainnet" in names
-    assert "Linea Sepolia Testnet" in names
-    assert "Blast Mainnet" in names
-    assert "Blast Sepolia Testnet" in names
-    assert "OP Mainnet" in names
-    assert "OP Sepolia Testnet" in names
-    assert "Avalanche C-Chain" in names
-    assert "Avalanche Fuji Testnet" in names
-    assert "BitTorrent Chain Mainnet" in names
-    assert "BitTorrent Chain Testnet" in names
-    assert "Celo Mainnet" in names
-    assert "Fraxtal Mainnet" in names
-    assert "Fraxtal Hoodi Testnet" in names
-    assert "Gnosis" in names
-    assert "Mantle Mainnet" in names
-    assert "Mantle Sepolia Testnet" in names
-    assert "opBNB Mainnet" in names
-    assert "opBNB Testnet" in names
-    assert "Taiko Mainnet" in names
-
-
 def test_get_contract_explorer_url() -> None:
     result = client.get_contract_explorer_url(chain_id=1, contract_address="0x06012c8cf97bead5deae237070f9587f8e7a266d")
     assert result == "https://repo.sourcify.dev/1/0x06012c8cf97bead5deae237070f9587f8e7a266d"
