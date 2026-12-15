@@ -172,29 +172,19 @@ class ValidateDisplayFieldsLinter(ERC7730Linter):
             # Check for display fields referencing non-existent ABI paths.
             # A format path is valid if it matches a declared path exactly OR is a prefix of one
             # (e.g. defining a field for an array root covers all nested elements).
-            # A path that uses the reference ABI names exists in the contract, but wallets resolve paths with the
-            # names of the format key, so it is reported.
+            # A path that uses a reference ABI name is invalid: wallets resolve paths with the names of the format
+            # key only.
             covering_paths: set[DataPath] = set()
             for path in compute_format_schema_paths(fmt).data_paths:
-                candidates = [path]
-                if (translated := self._translate_path(path, abi.inputs, declared_abi.inputs)) is not None:
-                    candidates.append(translated)
-                valid = next((c for c in candidates if self._path_exists(c, declared_paths)), None)
-                if valid is None:
-                    out.error(
-                        title="Invalid display field",
-                        message=f"A display field is defined for `{path}`, but it does not exist in function "
-                        f"{selector} ABI (see {explorer_url}). Please check the field path is valid.",
-                    )
+                if self._path_exists(path, declared_paths):
+                    covering_paths.add(path)
                     continue
-                if valid != path:
-                    out.warning(
-                        title="Display field uses a reference ABI name",
-                        message=f"A display field is defined for `{path}`, which uses a parameter name of the "
-                        f"reference ABI of function {selector} (see {explorer_url}). Paths refer to the parameter "
-                        f"names of the format key: use `{valid}`.",
-                    )
-                covering_paths.add(valid)
+                out.error(
+                    title="Invalid display field",
+                    message=f"A display field is defined for `{path}`, but it does not exist in function "
+                    f"{selector} ABI (see {explorer_url}). "
+                    + self._invalid_path_hint(path, abi.inputs, declared_abi.inputs),
+                )
 
             # Check for ABI paths without corresponding display fields.
             # A path is covered if it matches a format path exactly OR a format path is a prefix of it
@@ -243,8 +233,9 @@ class ValidateDisplayFieldsLinter(ERC7730Linter):
         """
         Rename the parameters of the reference ABI with the names declared in the format key.
 
-        Parameters are matched by position, recursively for tuple components. A parameter keeps its reference ABI
-        name if the format key gives it no name (the signature parser then names it `_`), or if the types differ.
+        Parameters are matched by position, recursively for tuple components. A parameter has no name, and thus no
+        path, if the format key gives it no name (the signature parser then names it `_`). A parameter keeps its
+        reference ABI name if the types differ.
 
         :param abi: reference ABI of the function, as fetched from the explorer
         :param declared_abi: ABI declared by the descriptor format key, if it was a signature and not a selector
@@ -270,7 +261,7 @@ class ValidateDisplayFieldsLinter(ERC7730Linter):
             renamed.append(
                 parameter.model_copy(
                     update={
-                        "name": parameter.name if declared.name in ("", "_") else declared.name,
+                        "name": "" if declared.name in ("", "_") else declared.name,
                         "components": cls._declared_parameters(parameter.components, declared.components),
                     }
                 )
@@ -278,36 +269,47 @@ class ValidateDisplayFieldsLinter(ERC7730Linter):
         return renamed
 
     @classmethod
-    def _translate_path(
+    def _invalid_path_hint(
         cls,
         path: DataPath,
         parameters: Sequence[Parameter] | None,
         declared_parameters: Sequence[Parameter] | None,
-    ) -> DataPath | None:
+    ) -> str:
         """
-        Translate a data path that uses the reference ABI names into a data path that uses the declared names.
+        Explain how to correct an invalid data path.
 
-        :param path: data path, with reference ABI parameter names
+        A path that uses the reference ABI names gets a specific hint, because the name exists in the contract.
+
+        :param path: invalid data path
         :param parameters: parameters of the reference ABI
-        :param declared_parameters: the same parameters, with the declared names
-        :return: the data path with the declared names, or None if a field is not in the reference ABI
+        :param declared_parameters: the same parameters, with the names of the format key
+        :return: hint for the error message
         """
+        default = "Please check the field path is valid."
         if not path.absolute:
-            return None
+            return default
         elements: list[DataPathElement] = []
         for element in path.elements:
             if not isinstance(element, Field):
                 elements.append(element)
                 continue
             if parameters is None or declared_parameters is None:
-                return None
+                return default
             index = next((i for i, p in enumerate(parameters) if p.name and p.name == element.identifier), None)
             if index is None:
-                return None
+                return default
             declared = declared_parameters[index]
+            if not declared.name:
+                return (
+                    f"`{element.identifier}` is a parameter name of the reference ABI, and the format key gives this "
+                    "parameter no name. Paths refer to the parameter names of the format key: add the name to the key."
+                )
             elements.append(Field(identifier=declared.name))
             parameters, declared_parameters = parameters[index].components, declared.components
-        return DataPath(absolute=True, elements=elements)
+        return (
+            "The path uses a parameter name of the reference ABI. Paths refer to the parameter names of the format "
+            f"key: use `{DataPath(absolute=True, elements=elements)}`."
+        )
 
     @classmethod
     def _path_exists(cls, path: DataPath, paths: set[DataPath]) -> bool:

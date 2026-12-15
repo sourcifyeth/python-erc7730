@@ -87,20 +87,32 @@ def test_missing_display_field_uses_the_declared_name(lint) -> None:  # type: ig
     assert "`#._value`" in missing[0]
 
 
-def test_path_with_the_reference_abi_name_is_a_warning(lint) -> None:  # type: ignore[no-untyped-def]
+def test_path_with_the_reference_abi_name_is_invalid(lint) -> None:  # type: ignore[no-untyped-def]
     out = lint([TRANSFER_ABI], descriptor({TRANSFER_KEY: fmt([field("#.to"), field("#._value")])}))
+    assert len(invalid := messages(out, "Invalid display field")) == 1
+    assert "`#.to`" in invalid[0] and "use `#._to`" in invalid[0]
+    assert len(missing := messages(out, "Missing display field")) == 1
+    assert "`#._to`" in missing[0]
+
+
+def test_key_without_parameter_names_has_no_paths(lint) -> None:  # type: ignore[no-untyped-def]
+    out = lint([TRANSFER_ABI], descriptor({"transfer(address,uint256)": fmt([field("#.to")])}))
+    assert len(invalid := messages(out, "Invalid display field")) == 1
+    assert "`#.to`" in invalid[0] and "add the name to the key" in invalid[0]
+    assert messages(out, "Missing display field") == []
+
+
+def test_key_with_one_parameter_name(lint) -> None:  # type: ignore[no-untyped-def]
+    out = lint([TRANSFER_ABI], descriptor({"transfer(address to,uint256)": fmt([field("#.to")])}))
     assert messages(out, "Invalid display field") == []
     assert messages(out, "Missing display field") == []
-    assert len(warnings := messages(out, "Display field uses a reference ABI name")) == 1
-    assert "`#.to`" in warnings[0] and "`#._to`" in warnings[0]
 
 
-def test_key_without_parameter_names_uses_the_reference_abi_names(lint) -> None:  # type: ignore[no-untyped-def]
-    out = lint([TRANSFER_ABI], descriptor({"transfer(address,uint256)": fmt([field("#.to")])}))
+def test_key_without_parameter_names_and_without_data_paths(lint) -> None:  # type: ignore[no-untyped-def]
+    constant = {"value": "Token", "label": "Asset", "format": "raw"}
+    out = lint([TRANSFER_ABI], descriptor({"transfer(address,uint256)": fmt([constant])}))
     assert messages(out, "Invalid display field") == []
-    assert messages(out, "Display field uses a reference ABI name") == []
-    assert len(missing := messages(out, "Missing display field")) == 1
-    assert "`#.amount`" in missing[0]
+    assert messages(out, "Missing display field") == []
 
 
 def test_placeholder_name_is_not_a_valid_path(lint) -> None:  # type: ignore[no-untyped-def]
@@ -109,12 +121,11 @@ def test_placeholder_name_is_not_a_valid_path(lint) -> None:  # type: ignore[no-
     assert "`#._`" in invalid[0]
 
 
-def test_tuple_without_component_names_uses_the_reference_abi_names(lint) -> None:  # type: ignore[no-untyped-def]
+def test_tuple_without_component_names_has_no_component_paths(lint) -> None:  # type: ignore[no-untyped-def]
     abi = parse_signature("fill((address a, uint256 b) o)")
     out = lint([abi], descriptor({"fill((address,uint256) order)": fmt([field("#.order.a")])}))
-    assert messages(out, "Invalid display field") == []
-    assert len(missing := messages(out, "Missing display field")) == 1
-    assert "`#.order.b`" in missing[0]
+    assert len(invalid := messages(out, "Invalid display field")) == 1
+    assert "`#.order.a`" in invalid[0]
 
 
 def test_key_and_reference_abi_without_parameter_names(lint) -> None:  # type: ignore[no-untyped-def]
