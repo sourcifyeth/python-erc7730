@@ -52,6 +52,15 @@ Both checks only apply to v2 descriptors. The ERC-7730 specification deprecates 
 - **Message**: ``The `context.eip712.schemas` field is deprecated and must not be set in v2 descriptors. Remove it: message types are declared by the `display.formats` keys, which must be EIP-712 `encodeType` strings.``
 - **Description**: The descriptor sets the deprecated `context.eip712.schemas` field. Remove it.
 
+## Format key checks
+This check only applies to the contract `display.formats` keys of v2 descriptors that are function signatures, such as `withdraw(uint256 wad)`. A key that is a selector declares no type.
+
+### Non-canonical type in format key
+- **Level**: 🛑 Error 
+- **Message**: ``Parameter "<name>" of display format key "<key>" has type "<type>". "<alias>" is an alias of "<canonical type>", and aliases are not permitted in format keys: use "<canonical type>". The function selector is computed from "<canonical type>", so a tool that hashes the key as written gets another selector.``
+- **Message**: ``Parameter "<name>" of display format key "<key>" has type "<type>", and "<type>" is not a canonical Solidity type name. Use the type that the ABI of the function gives: uint8 to uint256, int8 to int256, bytes1 to bytes32, address, bool, bytes, string, function, fixed<M>x<N>, ufixed<M>x<N>, or "(…)" for a tuple. For instance, a contract is an address, an enum is a uint8 and a struct is a tuple.``
+- **Description**: A parameter or a tuple component of the key has a type that is not a canonical type name of the Solidity ABI specification. The first message is for the aliases `uint`, `int`, `fixed`, `ufixed` and `byte`, also with array suffixes such as `uint[]`. The second message is for any other name, such as `uint7`, `bytes33` or the name of a contract, an enum or a struct. The ERC-7730 specification requires canonical type names in the keys, because the function selector is the hash of the signature with these names.
+
 ## Display fields checks
 
 ### Invalid EIP712 Schema
