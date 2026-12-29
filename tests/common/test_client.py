@@ -1,7 +1,8 @@
 from typing import Any
 
 import pytest
-from httpx import BaseTransport, HTTPStatusError, Request, Response, codes
+from httpx import BaseTransport, Client, HTTPStatusError, MockTransport, Request, Response, codes
+from pydantic import ValidationError
 from pydantic_string_url import HttpUrl
 
 from erc7730.common import client
@@ -63,6 +64,37 @@ def test_get_contract_abis_from_sourcify() -> None:
     assert len(result) > 0
 
 
+@pytest.mark.parametrize("runtime_match", ["match", "exact_match"])
+def test_get_contract_abis_verified_yul(monkeypatch: pytest.MonkeyPatch, runtime_match: str) -> None:
+    def handler(request: Request) -> Response:
+        fields = request.url.params["fields"].split(",")
+        assert {"abi", "proxyResolution", "compilation.language"}.issubset(fields)
+        return Response(
+            codes.OK,
+            json={"abi": None, "compilation": {"language": "Yul"}, "runtimeMatch": runtime_match},
+        )
+
+    monkeypatch.setattr(client, "_client", lambda: Client(transport=MockTransport(handler)))
+    assert client.get_contract_abis_from_sourcify(1, "0x0000000000000000000000000000000000000001") == []
+
+
+@pytest.mark.parametrize(
+    "response",
+    [
+        {"abi": None, "runtimeMatch": "match"},
+        {"abi": None, "compilation": {"language": "Solidity"}, "runtimeMatch": "match"},
+        {"abi": None, "compilation": {"language": "Yul"}},
+        {"abi": None, "compilation": {"language": "Yul"}, "runtimeMatch": None, "creationMatch": "match"},
+        {"abi": None, "compilation": {"language": "Yul"}, "runtimeMatch": "unknown"},
+        {"compilation": {"language": "Yul"}, "runtimeMatch": "match"},
+        {"abi": {}, "compilation": {"language": "Yul"}, "runtimeMatch": "match"},
+    ],
+)
+def test_reject_invalid_sourcify_abi(response: dict[str, Any]) -> None:
+    with pytest.raises(ValidationError, match="abi"):
+        client.SourcifyContract.model_validate(response)
+
+
 def test_get_contract_abis_from_sourcify_unverified_contract() -> None:
     with pytest.raises(client.ContractNotVerifiedError):
         client.get_contract_abis_from_sourcify(
@@ -88,10 +120,16 @@ def test_get_contract_abis_from_sourcify_proxy() -> None:
     assert "transfer" in names
 
 
-def test_get_contract_abis_unverified_proxy_implementation(monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize(
+    "proxy_abi",
+    [{"abi": []}, {"abi": None, "compilation": {"language": "Yul"}, "runtimeMatch": "match"}],
+)
+def test_get_contract_abis_unverified_proxy_implementation(
+    monkeypatch: pytest.MonkeyPatch, proxy_abi: dict[str, Any]
+) -> None:
     proxy = client.SourcifyContract.model_validate(
         {
-            "abi": [],
+            **proxy_abi,
             "proxyResolution": {
                 "isProxy": True,
                 "implementations": [{"address": "0x0000000000000000000000000000000000000001"}],

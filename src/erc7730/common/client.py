@@ -10,7 +10,7 @@ from httpx._content import IteratorByteStream
 from httpx_file import FileTransport
 from httpx_retries import RetryTransport
 from limiter import Limiter
-from pydantic import ConfigDict, Field, TypeAdapter, ValidationError
+from pydantic import ConfigDict, Field, TypeAdapter, ValidationError, model_validator
 from pydantic_string_url import FileUrl, HttpUrl
 from xdg_base_dirs import xdg_cache_home
 
@@ -69,6 +69,15 @@ class SourcifyContract(Model):
     model_config = ConfigDict(strict=False, frozen=True, extra="ignore")
     abi: list[ABI]
     proxyResolution: SourcifyProxyResolution | None = None
+
+    @model_validator(mode="before")
+    @classmethod
+    def normalize_yul_abi(cls, data: Any) -> Any:
+        # solc emits no ABI for Yul. Only accept an explicit null when Sourcify matched the deployed runtime.
+        match data:
+            case {"abi": None, "compilation": {"language": "Yul"}, "runtimeMatch": "match" | "exact_match"}:
+                return {**data, "abi": []}
+        return data
 
 
 class ContractNotVerifiedError(Exception):
@@ -154,7 +163,7 @@ def _get_sourcify_contract(chain_id: int, contract_address: Address) -> Sourcify
     try:
         contract = get(
             url=HttpUrl(f"https://{SOURCIFY}/server/v2/contract/{chain_id}/{contract_address}"),
-            fields="abi,proxyResolution",
+            fields="abi,proxyResolution,compilation.language",
             model=SourcifyContract,
             force_cache=True,
         )

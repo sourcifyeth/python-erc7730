@@ -52,3 +52,9 @@ def test_fetch_failure_is_an_error_only_when_verified_is_required(lint_descripto
     out = lint_descriptor(raising(RATE_LIMITED), True)
     assert level_of(out, "Could not fetch ABI") == Output.Level.ERROR
     assert out.has_errors
+
+
+def test_verified_contract_without_abi_still_warns_about_unknown_selectors(lint_descriptor: LintDescriptor) -> None:
+    out = lint_descriptor(lambda chain_id: [], True)
+    assert level_of(out, "Unknown selector") == Output.Level.WARNING
+    assert not out.has_errors
