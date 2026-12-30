@@ -30,15 +30,6 @@ CACHE_TTL = 3600
 _T = TypeVar("_T")
 
 
-class SourcifyChain(Model):
-    """Sourcify chain info, restricted to the fields used by this library."""
-
-    model_config = ConfigDict(strict=False, frozen=True, extra="ignore")
-    name: str
-    chainId: int
-    supported: bool = False
-
-
 class SourcifyImplementation(Model):
     """Sourcify proxy implementation, restricted to the fields used by this library."""
 
@@ -81,17 +72,6 @@ class ProxyImplementationNotVerifiedError(ContractNotVerifiedError):
 
 class ChainNotSupportedError(Exception):
     """Chain is not supported by Sourcify."""
-
-
-@cache
-def get_supported_chains() -> list[SourcifyChain]:
-    """
-    Get supported chains from Sourcify.
-
-    :return: Sourcify supported chains, with name/chain id
-    """
-    chains = get(url=HttpUrl(f"https://{SOURCIFY}/server/chains"), model=list[SourcifyChain], force_cache=True)
-    return [chain for chain in chains if chain.supported]
 
 
 @cache
