@@ -1,4 +1,5 @@
 import json
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -45,8 +46,13 @@ def field(path: str) -> dict[str, Any]:
 def lint(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):  # type: ignore[no-untyped-def]
     """Write the descriptor (and its included template) and lint it against the given reference ABI."""
 
-    def run(abis: list[ABI], content: dict[str, Any], template: dict[str, Any] | None = None) -> ListOutputAdder:
-        monkeypatch.setattr(client, "get_contract_abis", lambda chain_id, contract_address: abis)
+    def run(
+        abis: list[ABI],
+        content: dict[str, Any],
+        template: dict[str, Any] | None = None,
+        abis_getter: Callable[[int, str], list[ABI]] | None = None,
+    ) -> ListOutputAdder:
+        monkeypatch.setattr(client, "get_contract_abis", abis_getter or (lambda chain_id, contract_address: abis))
         if template is not None:
             (tmp_path / "template.json").write_text(json.dumps(template))
         path = tmp_path / "calldata-descriptor.json"
@@ -183,3 +189,98 @@ def test_selector_key_uses_the_reference_abi_names(lint) -> None:  # type: ignor
     out = lint([TRANSFER_ABI], descriptor({"0xa9059cbb": fmt([field("#.to"), field("#._value")])}))
     assert len(invalid := messages(out, "Invalid display field")) == 1
     assert "`#._value`" in invalid[0]
+
+
+def intent(text: str, fields: list[dict[str, Any]]) -> dict[str, Any]:
+    return {**fmt(fields), "interpolatedIntent": text}
+
+
+def test_position_is_not_a_valid_path(lint) -> None:  # type: ignore[no-untyped-def]
+    out = lint([TRANSFER_ABI], descriptor({"transfer(address,uint256)": fmt([field("#.0"), field("#.[1]")])}))
+    assert len(invalid := messages(out, "Invalid display field")) == 2
+    assert any("`#.0`" in message for message in invalid)
+    assert any("`#.[]`" in message for message in invalid)
+
+
+def test_position_is_not_a_valid_path_in_a_key_with_names(lint) -> None:  # type: ignore[no-untyped-def]
+    out = lint([TRANSFER_ABI], descriptor({TRANSFER_KEY: fmt([field("#.0"), field("#._value")])}))
+    assert len(invalid := messages(out, "Invalid display field")) == 1
+    assert "`#.0`" in invalid[0]
+
+
+def test_placeholders_use_the_format_key_names(lint) -> None:  # type: ignore[no-untyped-def]
+    text = "Send {_value} to {#._to} with {@.value} and {{literal}}"
+    out = lint([TRANSFER_ABI], descriptor({TRANSFER_KEY: intent(text, TRANSFER_FIELDS)}))
+    assert messages(out, "Invalid interpolated intent") == []
+
+
+def test_placeholder_with_the_reference_abi_name_is_invalid(lint) -> None:  # type: ignore[no-untyped-def]
+    out = lint([TRANSFER_ABI], descriptor({TRANSFER_KEY: intent("Send {amount} to {_to}", TRANSFER_FIELDS)}))
+    assert len(invalid := messages(out, "Invalid interpolated intent")) == 1
+    assert "`{amount}`" in invalid[0] and "use `#._value`" in invalid[0]
+
+
+def test_placeholder_to_a_parameter_without_a_name_is_invalid(lint) -> None:  # type: ignore[no-untyped-def]
+    key = "transfer(address to,uint256)"
+    out = lint([TRANSFER_ABI], descriptor({key: intent("Send {amount} to {to}", [field("#.to")])}))
+    assert len(invalid := messages(out, "Invalid interpolated intent")) == 1
+    assert "`{amount}`" in invalid[0] and "add the name to the key" in invalid[0]
+
+
+def test_placeholder_with_a_position_is_invalid(lint) -> None:  # type: ignore[no-untyped-def]
+    out = lint([TRANSFER_ABI], descriptor({TRANSFER_KEY: intent("Send {1} to {_to}", TRANSFER_FIELDS)}))
+    assert len(invalid := messages(out, "Invalid interpolated intent")) == 1
+    assert "`{1}`" in invalid[0]
+
+
+def test_unknown_selector_is_validated_with_the_format_key(lint) -> None:  # type: ignore[no-untyped-def]
+    key = "mint(address to,uint256)"
+    out = lint([TRANSFER_ABI], descriptor({key: intent("Mint {amount} to {to}", [field("#.to"), field("#.amount")])}))
+    assert len(messages(out, "Unknown selector")) == 1
+    assert len(invalid := messages(out, "Invalid display field")) == 1
+    assert "`#.amount`" in invalid[0] and "format key" in invalid[0]
+    assert len(invalid := messages(out, "Invalid interpolated intent")) == 1
+    assert "`{amount}`" in invalid[0]
+    assert messages(out, "Missing display field") == []
+
+
+def test_unknown_selector_with_valid_paths(lint) -> None:  # type: ignore[no-untyped-def]
+    key = "fill((address token,uint256) order)"
+    out = lint([TRANSFER_ABI], descriptor({key: intent("Fill {order.token}", [field("#.order.token")])}))
+    assert messages(out, "Invalid display field") == []
+    assert messages(out, "Invalid interpolated intent") == []
+
+
+def test_unknown_selector_with_a_selector_key_is_not_validated(lint) -> None:  # type: ignore[no-untyped-def]
+    out = lint([TRANSFER_ABI], descriptor({"0x40c10f19": fmt([field("#.anything")])}))
+    assert len(messages(out, "Unknown selector")) == 1
+    assert messages(out, "Invalid display field") == []
+
+
+def test_contract_not_verified_is_validated_with_the_format_keys(  # type: ignore[no-untyped-def]
+    lint, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def not_verified(chain_id: int, contract_address: str) -> list[ABI]:
+        raise client.ContractNotVerifiedError("not verified")
+
+    fields = [field("#.to"), field("#.0")]
+    content = descriptor({"transfer(address to,uint256)": intent("Send {value} to {to}", fields)})
+    out = lint([], content, abis_getter=not_verified)
+    assert len(messages(out, "Contract not verified")) == 1
+    assert len(invalid := messages(out, "Invalid display field")) == 1
+    assert "`#.0`" in invalid[0]
+    assert len(invalid := messages(out, "Invalid interpolated intent")) == 1
+    assert "`{value}`" in invalid[0]
+
+
+def test_parameter_without_a_name_gets_a_note(lint) -> None:  # type: ignore[no-untyped-def]
+    abi = parse_signature("fill((address a, uint256 b) o, uint256 n)")
+    out = lint([abi], descriptor({"fill((address token,uint256) order,uint256)": fmt([field("#.order.token")])}))
+    assert len(notes := messages(out, "Parameter without a name")) == 1
+    assert "component 2 of `order` (`uint256`)" in notes[0] and "parameter 2 (`uint256`)" in notes[0]
+    assert messages(out, "Invalid display field") == []
+
+
+def test_key_with_all_names_gets_no_note(lint) -> None:  # type: ignore[no-untyped-def]
+    out = lint([TRANSFER_ABI], descriptor({TRANSFER_KEY: fmt(TRANSFER_FIELDS)}))
+    assert messages(out, "Parameter without a name") == []

@@ -3,11 +3,13 @@ V2 linter that validates display fields against reference ABIs fetched from Sour
 
 In v2, ABI and EIP-712 schemas are NOT embedded in the descriptor. Instead:
   - For contract context: fetch ABI from Sourcify, validate display field paths match ABI params,
-    and check selector exhaustiveness.
+    and check selector exhaustiveness. Without a reference ABI, the paths are still validated with the parameter
+    names of the format key.
   - For EIP-712 context: no schema to validate against (no-op).
 """
 
 import json
+import re
 from collections.abc import Sequence
 from typing import Any, final, override
 
@@ -21,12 +23,17 @@ from erc7730.lint.v2.path_schemas import compute_format_schema_paths
 from erc7730.model.abi import Component, Function, InputOutput
 from erc7730.model.input.v2.descriptor import InputERC7730Descriptor
 from erc7730.model.paths import DataPath, DataPathElement, Field
-from erc7730.model.paths.path_ops import data_path_starts_with
-from erc7730.model.paths.path_schemas import compute_abi_schema_paths
+from erc7730.model.paths.path_ops import data_path_starts_with, to_absolute
+from erc7730.model.paths.path_parser import to_path
+from erc7730.model.paths.path_schemas import compute_abi_schema_paths, data_path_to_schema_path
 from erc7730.model.resolved.v2.context import ResolvedContractContext, ResolvedDeployment, ResolvedEIP712Context
 from erc7730.model.resolved.v2.descriptor import ResolvedERC7730Descriptor
+from erc7730.model.resolved.v2.display import ResolvedFormat
 
 type Parameter = InputOutput | Component
+
+# A `{path}` placeholder of an interpolated intent. `{{` and `}}` are literal braces, removed before the search.
+_PLACEHOLDER = re.compile(r"\{([^{}]*)\}")
 
 
 @final
@@ -37,6 +44,10 @@ class ValidateDisplayFieldsLinter(ERC7730Linter):
     For contract context:
       - Fetches ABI from Sourcify for each deployment, and reports deployments not exposing the same functions
       - Validates that display field paths exist in the ABI (once per distinct reference ABI)
+      - Validates the data paths of the `{placeholders}` of `interpolatedIntent` in the same way
+      - Without a reference ABI for a format (unknown selector, contract not verified), validates these paths with
+        the parameter names of the format key alone
+      - Notes the format key parameters that have no name, because no path and no check applies to them
       - Validates that all ABI function params have display fields
       - Checks that all selectors in the ABI have corresponding display formats
 
@@ -68,7 +79,11 @@ class ValidateDisplayFieldsLinter(ERC7730Linter):
         if not isinstance(context, ResolvedContractContext):
             return
 
+        declared_abis_by_selector = self._parse_declared_abis(input_descriptor)
+        self._note_parameters_without_name(declared_abis_by_selector, out)
+
         if (deployments := context.contract.deployments) is None:
+            self._validate_paths_with_format_keys(descriptor, declared_abis_by_selector, out)
             return
 
         # Fetch the reference ABI of every deployment, and group deployments exposing the same functions, so that
@@ -110,7 +125,11 @@ class ValidateDisplayFieldsLinter(ERC7730Linter):
 
         for reference_abis, group_deployments in groups.values():
             explorer_url = client.get_contract_explorer_url(group_deployments[0].chainId, group_deployments[0].address)
-            self._validate_display_fields(input_descriptor, descriptor, reference_abis, explorer_url, out)
+            self._validate_display_fields(descriptor, declared_abis_by_selector, reference_abis, explorer_url, out)
+
+        if not groups:
+            # No reference ABI at all: the format keys still say which paths exist
+            self._validate_paths_with_format_keys(descriptor, declared_abis_by_selector, out)
 
     @classmethod
     def _external_abi_key(cls, reference_abis: Functions) -> str:
@@ -145,15 +164,12 @@ class ValidateDisplayFieldsLinter(ERC7730Linter):
 
     def _validate_display_fields(
         self,
-        input_descriptor: InputERC7730Descriptor,
         descriptor: ResolvedERC7730Descriptor,
+        declared_abis_by_selector: dict[str, Function],
         reference_abis: Functions,
         explorer_url: HttpUrl,
         out: OutputAdder,
     ) -> None:
-        # Parse the input format keys, which carry the parameter names resolution reduced to selectors
-        declared_abis_by_selector = self._parse_declared_abis(input_descriptor)
-
         # Validate display field paths against ABI paths
         for selector, fmt in descriptor.display.formats.items():
             if selector not in reference_abis.functions:
@@ -162,6 +178,9 @@ class ValidateDisplayFieldsLinter(ERC7730Linter):
                     message=f"Selector {selector} in display formats not found in reference ABI (see {explorer_url}). "
                     f"This could indicate a custom function or a stale descriptor.",
                 )
+                # The format key still says which paths exist
+                if (declared_abi := declared_abis_by_selector.get(selector)) is not None:
+                    self._validate_paths_with_format_key(selector, fmt, declared_abi, out)
                 continue
 
             # Paths refer to the parameter names of the format key, which can differ from the reference ABI names
@@ -186,6 +205,16 @@ class ValidateDisplayFieldsLinter(ERC7730Linter):
                     + self._invalid_path_hint(path, abi.inputs, declared_abi.inputs),
                 )
 
+            # The placeholders of the interpolated intent are paths too, with the same names
+            for placeholder, path in self._placeholder_paths(fmt):
+                if not self._path_exists(path, declared_paths):
+                    out.error(
+                        title="Invalid interpolated intent",
+                        message=f"The interpolated intent has the placeholder `{{{placeholder}}}`, but `{path}` does "
+                        f"not exist in function {selector} ABI (see {explorer_url}). "
+                        + self._invalid_path_hint(path, abi.inputs, declared_abi.inputs),
+                    )
+
             # Check for ABI paths without corresponding display fields.
             # A path is covered if it matches a format path exactly OR a format path is a prefix of it
             # (e.g. a field defined for an array root covers all descendant paths).
@@ -204,6 +233,105 @@ class ValidateDisplayFieldsLinter(ERC7730Linter):
                     title="Missing display format",
                     message=f"Function {compute_signature(abi)} (selector: {selector}) exists in reference ABI "
                     f"(see {explorer_url}) but has no display format defined in the descriptor.",
+                )
+
+    def _validate_paths_with_format_keys(
+        self, descriptor: ResolvedERC7730Descriptor, declared_abis_by_selector: dict[str, Function], out: OutputAdder
+    ) -> None:
+        """
+        Validate the data paths of all formats with the parameter names of their format keys alone.
+
+        This is the check that needs no reference ABI. A format whose key is a selector declares no name, and is
+        skipped.
+        """
+        for selector, fmt in descriptor.display.formats.items():
+            if (declared_abi := declared_abis_by_selector.get(selector)) is not None:
+                self._validate_paths_with_format_key(selector, fmt, declared_abi, out)
+
+    def _validate_paths_with_format_key(
+        self, selector: str, fmt: ResolvedFormat, declared_abi: Function, out: OutputAdder
+    ) -> None:
+        """
+        Validate the data paths of a format with the parameter names of its format key alone.
+
+        Wallets resolve paths with the names of the format key only, so a path to a name that the key does not have
+        is invalid, whatever the contract is. No missing display field is reported, as the reference ABI is unknown.
+
+        :param selector: selector of the function
+        :param fmt: resolved format of the function
+        :param declared_abi: ABI declared by the descriptor format key
+        :param out: output adder
+        """
+        declared_paths = compute_abi_schema_paths(self._declared_reference_abi(declared_abi, declared_abi))
+        hint = "Paths refer to the parameter names of the format key. Please check the field path is valid."
+        for path in compute_format_schema_paths(fmt).data_paths:
+            if not self._path_exists(path, declared_paths):
+                out.error(
+                    title="Invalid display field",
+                    message=f"A display field is defined for `{path}`, but it does not exist in the format key of "
+                    f"function {selector}. {hint}",
+                )
+        for placeholder, path in self._placeholder_paths(fmt):
+            if not self._path_exists(path, declared_paths):
+                out.error(
+                    title="Invalid interpolated intent",
+                    message=f"The interpolated intent has the placeholder `{{{placeholder}}}`, but `{path}` does not "
+                    f"exist in the format key of function {selector}. {hint}",
+                )
+
+    @classmethod
+    def _placeholder_paths(cls, fmt: ResolvedFormat) -> list[tuple[str, DataPath]]:
+        """
+        Get the data paths of the `{placeholders}` of the interpolated intent of a format.
+
+        A placeholder that is a container path (`{@.value}`) or that is not a path refers to no parameter, and is
+        left out. A relative data path is relative to the root of the structured data.
+
+        :param fmt: resolved format of the function
+        :return: text and absolute schema path of each placeholder that is a data path
+        """
+        if fmt.interpolatedIntent is None:
+            return []
+        paths: list[tuple[str, DataPath]] = []
+        text = fmt.interpolatedIntent.replace("{{", "").replace("}}", "")
+        for placeholder in _PLACEHOLDER.findall(text):
+            try:
+                path = to_path(placeholder.strip())
+            except Exception:
+                continue  # not a path: out of the scope of this check
+            if isinstance(path, DataPath) and isinstance(absolute := to_absolute(path), DataPath):
+                paths.append((placeholder, data_path_to_schema_path(absolute)))
+        return paths
+
+    @classmethod
+    def _note_parameters_without_name(cls, declared_abis_by_selector: dict[str, Function], out: OutputAdder) -> None:
+        """
+        Note the format key parameters, and tuple components, that have no name.
+
+        A parameter may have no name if no path refers to it. No display field can then be defined for it, and the
+        missing display field warning does not apply to it, so the author gets a note instead.
+
+        :param declared_abis_by_selector: ABI functions declared by the format keys, by selector
+        :param out: output adder
+        """
+
+        def without_name(parameters: Sequence[Parameter] | None, parent: str | None) -> list[str]:
+            found: list[str] = []
+            for index, parameter in enumerate(parameters or [], start=1):
+                if parameter.name in ("", "_"):
+                    what = f"parameter {index}" if parent is None else f"component {index} of `{parent}`"
+                    found.append(f"{what} (`{parameter.type}`)")
+                    continue  # no path gets to its components either
+                found.extend(without_name(parameter.components, parameter.name))
+            return found
+
+        for selector, declared_abi in declared_abis_by_selector.items():
+            if found := without_name(declared_abi.inputs, None):
+                out.info(
+                    title="Parameter without a name",
+                    message=f"The format key of function {compute_signature(declared_abi)} (selector: {selector}) "
+                    f"gives no name to: {', '.join(found)}. No path can refer to it, and no display field is "
+                    "checked for it.",
                 )
 
     @classmethod
